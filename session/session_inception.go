@@ -736,6 +736,8 @@ func (s *session) processCommand(ctx context.Context, stmtNode ast.StmtNode,
 		}
 		if node.KeyType == ast.IndexKeyTypeFullText {
 			tp = ast.ConstraintFulltext
+		} else if s.dbType == DBTypeOceanBase && node.KeyType == ast.IndexKeyTypeSpatial {
+			tp = ast.ConstraintSpatial
 		}
 		if !s.inc.AlterAutoMerge || s.dbType == DBTypeOceanBase { // jwx added
 			s.checkCreateIndex(node.Table, node.IndexName,
@@ -1987,7 +1989,8 @@ func (s *session) mysqlServerVersion() {
 	sql := `show variables where Variable_name in
 	('innodb_large_prefix','version','version_comment','sql_mode','lower_case_table_names','wsrep_on',
 	'explicit_defaults_for_timestamp','enforce_gtid_consistency','gtid_mode',
-	'character_set_database');`
+	'character_set_database','ob_compatibility_mode','innodb_page_size',
+	'innodb_default_row_format','default_storage_engine');`
 
 	rows, err := s.raw(sql)
 	if rows != nil {
@@ -2012,10 +2015,21 @@ func (s *session) mysqlServerVersion() {
 				serverVersion = value
 			case "version_comment":
 				serverComment = value
+			case "ob_compatibility_mode":
+				s.obMySQLMode = strings.EqualFold(value, "MYSQL")
 			case "innodb_large_prefix":
 				emptyInnodbLargePrefix = false
 				s.innodbLargePrefix = (value == "ON" || value == "1")
+			case "innodb_page_size":
+				s.mysqlIndexDefaults.pageSize, _ = strconv.Atoi(value)
+			case "innodb_default_row_format":
+				s.mysqlIndexDefaults.rowFormat = value
+			case "default_storage_engine":
+				s.mysqlIndexDefaults.engine = value
 			case "sql_mode":
+				if mode, err := mysql.GetSQLMode(mysql.FormatSQLModeStr(value)); err == nil {
+					s.mysqlIndexDefaults.strict = mode.HasStrictMode()
+				}
 				if err := s.sessionVars.SetSystemVar(variable.SQLModeVar, value); err != nil {
 					log.Errorf("con:%d %v", s.sessionVars.ConnectionID, err)
 					log.Warning(value)
@@ -4271,6 +4285,9 @@ func (s *session) buildTableInfo(node *ast.CreateTableStmt) *TableInfo {
 	table := &TableInfo{
 		IsNew:        true,
 		IsNewColumns: true,
+	}
+	if s.mysql80IndexAudit() {
+		table.mysqlCreateOptions = node.Options
 	}
 
 	if node.Table.Schema.O == "" {
@@ -6756,6 +6773,12 @@ func (s *session) checkCreateIndex(table *ast.TableName, IndexName string,
 	}
 
 	s.checkIndexAttr(tp, IndexName, IndexColNames, t)
+	mysql80IndexAudit := s.mysql80IndexAudit()
+	if mysql80IndexAudit {
+		s.checkMySQL80IndexLength(t, IndexName, IndexColNames, indexOption, tp)
+	} else {
+		s.checkOceanBaseIndexLength(t, IndexName, IndexColNames, indexOption, tp)
+	}
 
 	keyMaxLen := 0
 	// 禁止使用blob列当索引,所以不再检测blob字段时列是否过长
@@ -6801,19 +6824,24 @@ func (s *session) checkCreateIndex(table *ast.TableName, IndexName string,
 				// }
 
 				if col.Length != types.UnspecifiedLength {
-					if !strings.Contains(strings.ToLower(foundField.Type), "blob") &&
+					binaryPrefix := mysql80IndexAudit && (GetDataTypeBase(foundField.Type) == "binary" || GetDataTypeBase(foundField.Type) == "varbinary")
+					if !binaryPrefix && !strings.Contains(strings.ToLower(foundField.Type), "blob") &&
 						!strings.Contains(strings.ToLower(foundField.Type), "char") &&
 						!strings.Contains(strings.ToLower(foundField.Type), "text") {
 						s.appendErrorNo(ER_WRONG_SUB_KEY)
 						col.Length = types.UnspecifiedLength
 					}
 
-					if (strings.Contains(strings.ToLower(foundField.Type), "blob") ||
+					prefixLimit := columnIndexLength
+					if binaryPrefix {
+						prefixLimit = GetDataTypeLength(foundField.Type)[0]
+					}
+					if (binaryPrefix || strings.Contains(strings.ToLower(foundField.Type), "blob") ||
 						strings.Contains(strings.ToLower(foundField.Type), "char") ||
 						strings.Contains(strings.ToLower(foundField.Type), "text")) &&
-						col.Length > columnIndexLength {
+						col.Length > prefixLimit {
 						s.appendErrorNo(ER_WRONG_SUB_KEY)
-						col.Length = columnIndexLength
+						col.Length = prefixLimit
 					}
 				}
 
@@ -6849,7 +6877,7 @@ func (s *session) checkCreateIndex(table *ast.TableName, IndexName string,
 					// }
 				}
 
-				if !s.innodbLargePrefix && !isOverflowIndexLength &&
+				if !mysql80IndexAudit && !s.innodbLargePrefix && !isOverflowIndexLength &&
 					!isBlobColumn &&
 					columnIndexLength > maxKeyLength && s.dbType == DBTypeMysql {
 					s.appendErrorNo(ER_TOO_LONG_KEY, IndexName, maxKeyLength)
@@ -6891,7 +6919,7 @@ func (s *session) checkCreateIndex(table *ast.TableName, IndexName string,
 		// --删除!-- mysql 5.6版本索引长度限制是767,5.7及之后变为3072
 		// 未开启innodbLargePrefix时,单列长度不能超过767
 		// 大部分情况下,总长度不能超过3072，但全文索引允许
-		if keyMaxLen > maxKeyLength57 && strings.ToLower(s.databaseCharset) == "utf8mb4" &&
+		if !mysql80IndexAudit && keyMaxLen > maxKeyLength57 && strings.ToLower(s.databaseCharset) == "utf8mb4" &&
 			tp != ast.ConstraintFulltext && s.dbType != DBTypeOceanBase {
 			s.appendErrorNo(ER_TOO_LONG_KEY, IndexName, maxKeyLength57)
 		}

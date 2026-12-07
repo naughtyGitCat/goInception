@@ -432,7 +432,8 @@ type TableInfo struct {
 	Collation string
 
 	// 字符集
-	Character string
+	Character          string
+	mysqlCreateOptions []*ast.TableOption
 
 	// 有效列数，移除已删除列和生成列
 	effectiveFieldCount int

@@ -9,6 +9,11 @@
 
 ---
 
+## 2026-12-07 — v1.3.13-index-key-limit.1
+
+- MySQL 8.0+ InnoDB 索引长度预检拆分单列与整键上限：单列按行格式（767 或 3072 字节），整键按实例页大小（768、1536 或 3072 字节）。MySQL 5.7 及以前保留原逻辑。
+- OceanBase 4.0 及以上的 MySQL 模式对可确定长度的普通二级索引独立预检：16384 字节可通过，超过才报错，不套用 MySQL 的 3072 字节上限。未知版本、表达式或无法确定长度的索引交给数据库判断。
+
 ## 2026-11-25 — v1.3.12-merge-alter-table.1
 
 - 在现有 MySQL 监听上新增 `INCEPTION MERGE_ALTER_TABLE '<SQL文本>'`：解析同一张表的两条及以上 `ALTER TABLE`，按原顺序合并 `ADD COLUMN`、普通非唯一 `ADD INDEX` 和不同列的 `MODIFY COLUMN`，返回 `schema`、`table`、`alterActions`。命令不连接目标库、不审核、不执行，也不使用会话默认库。

@@ -91,6 +91,7 @@ func TestOceanBaseServerVersionRowOrderAndInitReset(t *testing.T) {
 			if commentFirst {
 				rows = [][]driver.Value{commentRow, versionRow}
 			}
+			rows = append(rows, []driver.Value{"ob_compatibility_mode", "MYSQL"})
 			state := &oceanbaseVersionTestDriver{singleDMLTestDriver: &singleDMLTestDriver{}, rows: rows}
 			db := sql.OpenDB(state)
 			t.Cleanup(func() { _ = db.Close() })
@@ -106,7 +107,7 @@ func TestOceanBaseServerVersionRowOrderAndInitReset(t *testing.T) {
 			s.myRecord = &Record{Buf: new(bytes.Buffer)}
 			s.recordSets = NewRecordSets()
 			s.mysqlServerVersion()
-			if state.queries != 1 || s.dbVersion != 4 || s.dbType != DBTypeOceanBase || s.obVersion != (oceanbaseVersion{4, 5, 0, 0}) || s.myRecord.ErrLevel != 0 {
+			if state.queries != 1 || s.dbVersion != 4 || s.dbType != DBTypeOceanBase || s.obVersion != (oceanbaseVersion{4, 5, 0, 0}) || !s.obMySQLMode || s.myRecord.ErrLevel != 0 {
 				t.Fatalf("row order altered result: queries=%d type=%d major=%d version=%+v error=%s", state.queries, s.dbType, s.dbVersion, s.obVersion, s.myRecord.Buf)
 			}
 			s.mysqlServerVersion()
@@ -114,7 +115,7 @@ func TestOceanBaseServerVersionRowOrderAndInitReset(t *testing.T) {
 				t.Fatal("same session must reuse version state")
 			}
 			s.init()
-			if s.dbVersion != 0 || s.dbType != DBTypeMysql || s.obVersion != (oceanbaseVersion{}) {
+			if s.dbVersion != 0 || s.dbType != DBTypeMysql || s.obVersion != (oceanbaseVersion{}) || s.obMySQLMode {
 				t.Fatal("init retained prior server version")
 			}
 			state.rows = [][]driver.Value{{"version_comment", "MySQL Community Server"}, {"version", "5.7.21"}}
