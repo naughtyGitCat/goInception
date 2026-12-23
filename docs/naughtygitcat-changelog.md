@@ -9,6 +9,11 @@
 
 ---
 
+## 2026-12-23 — v1.3.14-ob-insert-select.1
+
+- OceanBase 普通 CHECK 对单表 UPDATE 和显式列 INSERT SELECT 提前拒绝向非空普通列写入显式 NULL。省略列名时沿用既有审核规则，不按隐式列位置推断。
+- OceanBase SINGLE_DML 支持受限的同库单源 INSERT SELECT。使用原始 FROM 和 WHERE 做受保护计数，仅允许 1～79,999 行，原文一次执行，不分批。详见[限制与隔离验证](./single-dml-homelab.md)。
+
 ## 2026-12-07 — v1.3.13-index-key-limit.1
 
 - MySQL 8.0+ InnoDB 索引长度预检拆分单列与整键上限：单列按行格式（767 或 3072 字节），整键按实例页大小（768、1536 或 3072 字节）。MySQL 5.7 及以前保留原逻辑。

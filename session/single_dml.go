@@ -53,7 +53,7 @@ func singleDMLTable(refs *ast.TableRefsClause) bool {
 	return ok && table != nil
 }
 
-func validateSingleDMLStatement(node ast.StmtNode) error {
+func (s *session) validateSingleDMLStatement(node ast.StmtNode) error {
 	switch n := node.(type) {
 	case *ast.UseStmt:
 		if n != nil && n.DBName != "" {
@@ -74,11 +74,14 @@ func validateSingleDMLStatement(node ast.StmtNode) error {
 			len(n.Setlist) == 0 && len(n.Lists) > 0 {
 			return nil
 		}
+		if n != nil && n.Select != nil {
+			return s.validateSingleDMLInsertSelect(n)
+		}
 	}
 	return fmt.Errorf("single_dml_unsupported_statement")
 }
 
-func validateSingleDMLRecords(records []*Record) (*Record, error) {
+func (s *session) validateSingleDMLRecords(records []*Record) (*Record, error) {
 	var mutation *Record
 	count := 0
 	for _, record := range records {
@@ -98,7 +101,7 @@ func validateSingleDMLRecords(records []*Record) (*Record, error) {
 	uses := 0
 	seenMutation := false
 	for _, record := range records {
-		if err := validateSingleDMLStatement(record.Type); err != nil {
+		if err := s.validateSingleDMLStatement(record.Type); err != nil {
 			return nil, err
 		}
 		if _, ok := record.Type.(*ast.UseStmt); ok {
@@ -128,10 +131,17 @@ func validateSingleDMLRecords(records []*Record) (*Record, error) {
 	if mutation.AffectedRows < 0 {
 		return nil, fmt.Errorf("single_dml_negative_row_estimate")
 	}
-	switch mutation.Type.(type) {
+	switch n := mutation.Type.(type) {
 	case *ast.UpdateStmt, *ast.DeleteStmt:
 		if mutation.AffectedRows > singleDMLMaxRows {
 			return nil, fmt.Errorf("single_dml_estimated_rows_exceed_%d", singleDMLMaxRows)
+		}
+	case *ast.InsertStmt:
+		// A failed audit may have skipped COUNT entirely. Its zero value is not a result.
+		if n.Select != nil && !s.hasErrorBefore() {
+			if err := validateInsertSelectCount(mutation.AffectedRows); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return mutation, nil
@@ -247,7 +257,7 @@ func (s *session) executeSingleDML(ctx context.Context) {
 		s.proveOBCountCapability()
 		return
 	}
-	mutation, err := validateSingleDMLRecords(s.recordSets.All())
+	mutation, err := s.validateSingleDMLRecords(s.recordSets.All())
 	if err != nil {
 		s.rejectSingleDML(err)
 		return

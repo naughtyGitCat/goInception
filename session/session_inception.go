@@ -419,7 +419,7 @@ func (s *session) executeInc(ctx context.Context, sql string) (recordSets []sqle
 						}
 					}
 					if s.opt != nil && s.opt.SingleDML {
-						if err := validateSingleDMLStatement(stmtNode); err != nil {
+						if err := s.validateSingleDMLStatement(stmtNode); err != nil {
 							s.appendErrorMsg(err.Error())
 							s.recordSets.Append(s.myRecord)
 							return s.makeResult()
@@ -656,7 +656,7 @@ func (s *session) processCommand(ctx context.Context, stmtNode ast.StmtNode,
 		}
 	}
 	if s.opt != nil && s.opt.SingleDML {
-		if err := validateSingleDMLStatement(stmtNode); err != nil {
+		if err := s.validateSingleDMLStatement(stmtNode); err != nil {
 			s.appendErrorMsg(err.Error())
 			return nil, nil
 		}
@@ -7477,6 +7477,7 @@ func (s *session) checkInsert(node *ast.InsertStmt, sql string) {
 
 	// insert select 语句
 	if node.Select != nil {
+		s.checkOceanBaseInsertSelectExplicitNull(node, fields)
 		sel, ok := node.Select.(*ast.SelectStmt)
 		if !ok {
 			if u, ok := node.Select.(*ast.SetOprStmt); ok {
@@ -7530,8 +7531,14 @@ func (s *session) checkInsert(node *ast.InsertStmt, sql string) {
 			}
 
 			if !s.hasError() {
-				// 如果不是新建表时,则直接explain
-				if haveNewTable {
+				if s.protectedOBCount() {
+					if haveNewTable || table.IsNew || table.IsNewColumns {
+						s.appendErrorMsg("single_dml_insert_select_rewrite_failed: metadata is not an existing table")
+					} else {
+						s.getProtectedOBInsertSelectRowCount()
+					}
+				} else if haveNewTable {
+					// 如果不是新建表时,则直接explain
 					s.checkSelectItem(node.Select, nil, sel.Where != nil, "")
 				} else {
 					var selectSql string
@@ -9329,6 +9336,8 @@ func (s *session) checkUpdate(node *ast.UpdateStmt, sql string) {
 					s.checkItem(l.Expr, tableInfoList, "")
 				}
 			}
+
+			s.checkOceanBaseUpdateExplicitNull(node)
 
 			s.checkSelectItem(node.TableRefs.TableRefs, nil, node.Where != nil, "")
 			// if node.TableRefs.TableRefs.On != nil {

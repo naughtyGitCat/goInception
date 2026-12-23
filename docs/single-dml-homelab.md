@@ -3,6 +3,37 @@
 > 2026-10-10｜任务 #28：本地实现与单步能力验证完成，未提交、未合并、未发布生产。  
 > 这是测试工程记录，不是生产运行报告。Orchestrator 接入、持久化 Checkpoint 全链路与生产切流仍待后续任务。
 
+## 2026-12-23：普通 CHECK 显式 NULL 与受保护 SINGLE_DML INSERT SELECT（v1.3.14-ob-insert-select.1）
+
+基于 `0833cac7`。Go 专项竞态测试、解析器测试和构建通过。与 C# 编排器执行核心完成真实隔离联调，不含工单审批或 HTTP 全链路，不代表生产部署。
+
+### 普通 OceanBase CHECK：显式 NULL 写入 NOT NULL
+
+- 仅对 OceanBase；普通 CHECK 与 SINGLE_DML 共用 `checkInsert`/`checkUpdate` 元数据判断，复用 `ER_BAD_NULL_ERROR` 并保证 level 2。MySQL/DDB/MariaDB/TiDB 行为不变。
+- 覆盖单表 `UPDATE ... SET col = NULL`（含括号、一元正负号、大小写列名、PRI 元数据）与显式列简单 `INSERT ... (列清单) SELECT ...`。仅当列清单、字段元数据与投影一一对应时才按位置判断。省略目标列时普通 CHECK 沿用原列清单规则，SINGLE_DML 则拒绝。
+- 合法的 NULL 放行：可空目标列、字符串 `'NULL'`、可空源列投影；自增列、生成列及 `TIMESTAMP ... NOT NULL DEFAULT CURRENT_TIMESTAMP` 保留特殊语义。`INSERT IGNORE` / `UPDATE IGNORE`、复杂多表/JOIN/CTE/通配符/特殊语法不因这条规则被误拒。
+- **未改动** legacy `INSERT ... VALUES` 规则（继续沿用既有实现）与原始 13 列结果协议。
+
+### SINGLE_DML 受保护计数模式：受限 INSERT SELECT
+
+仅在 `--single-dml=1;--real-row-count=1;--enable-ob-count-protection;` 且 OceanBase 时额外允许
+`INSERT INTO [db.]t (明确列) SELECT 基础列或字面常量 FROM [db.]s WHERE 受限条件`。
+
+- AST 校验，不用 regex；禁止隐式列清单、`*`、JOIN、CTE、子查询、EXISTS/UNION、聚合、DISTINCT、GROUP/HAVING/ORDER/LIMIT、FOR UPDATE/锁、函数、变量、hint、IGNORE、ON DUPLICATE、REPLACE、多语句、表/列别名、分区/index hint/AS OF 等。目标与来源表允许同表；schema 只能是当前库（省略或显式当前库）。
+- 受限 WHERE：普通列/常量、括号、一元正负与 `+ - * /` 四则、`= != <> < <= > >=`、`AND`/`OR`/`NOT`、`IS [NOT] NULL`、`[NOT] IN(常量列表)`、`[NOT] LIKE`、`[NOT] BETWEEN`；不允许 `<=>`、位运算、模/整除、REGEXP、IS TRUE/FALSE 等。
+- 复用受保护 COUNT（`readProtectedOBCount`）。COUNT 语句取原 SQL 中 `FROM … WHERE …` 的**原始字节切片**前置 `SELECT COUNT(*)`（`parser.InsertSelectSource`，同一 lexer/sql_mode 校验无可执行注释、无跳过文本、单 FROM 单语句），不做 AST Restore——Restore 会改 `NOT` 优先级、丢字符串反斜杠转义和反引号，导致计数与写入语义不一致。**不经过 Vitess DML 重写、不触发裸读或非受保护行数查询**；不接收客户端传数。WHERE 必须引用至少一个来源列（纯常量 WHERE 拒绝）；显式库名限定须与当前库大小写一致。
+- CHECK-only SINGLE_DML 与 EXECUTE 的重新审核都以 level 2 拒绝：受保护 COUNT 为 0、`>= 80000`、负数、缺少受保护 `realRowCount`、COUNT 出错（NULL/多行/多列/额外结果集/超时/取消/连接错误）或无法可靠改写的 AST/元数据。
+- 稳定错误标记：`single_dml_insert_select_requires_ob_count_protection`、`single_dml_insert_select_row_count_must_be_positive`、`single_dml_insert_select_row_count_must_be_below_80000`、`single_dml_insert_select_rewrite_failed`、`ob_count_failed: ...`；形状错误统一以 `single_dml_insert_select_` 开头。
+- 执行仍只发送一次原始 SQL，固定使用专用连接并显式 `STRONG`，无分批；原有 INSERT VALUES/UPDATE/DELETE、MySQL、DDL、能力探针与 13 列协议保持不变。
+- 已有阻断性审核错误时，不把未完成 COUNT 的默认值当成 0 行，也不在前置 `USE` 上重复报错。审核通过时，写前仍校验来源行数。
+
+### 2026-12-23 隔离验证（OB 4.5.0.0 + OBProxy 4.3.5）
+
+- 真实 13 列回执：省略目标列的普通 CHECK 正常返回。单步 CHECK 和 EXECUTE 均在审核阶段拒绝缺列、显式 NULL 写非空列、0、80,000 和 80,001 行，错误只在 `INSERT` 行出现一次。缺少计数保护同样拒绝。
+- 来源 1 行和 79,999 行的单步 CHECK 计数正确。79,999 行原文执行一次，审计中仅一条成功影响 79,999 行的记录；独立直连强读确认目标主键 1～79,999，逐行值校验无差异。负数和 COUNT 故障由离线驱动模拟。
+- C# 测试驱动调用编排器执行核心与 goInception 联调，7/7 组通过：三插两改在全部 5 次预审后才首写，合计 5 行；异表复制不改来源；可空列允许 NULL；零来源和末句全表扫描均整单零写；中途主键冲突保留首条并停止第三条。本地与分区表 PX INSERT 计划均有 C# 回放测试。
+- 计数与写入不是同一快照。首次联调在重置合成数据后遇到弱读 COUNT 为 0，未下发该条。独立探针实测强读已见新行、弱读约 300 ms 后才可见。复测仅在测试夹具中确认弱读已看到清空和重新写入两个状态，不改生产读策略或增加自动重试。
+
 ## 2026-10-14：内部真实 COUNT 保护（仅本地实现，未验收/发布）
 
 本次不是 Go 规划/AST/JSON 协议：只给既存 OB single-DML 内部 `realRowCount` 增加显式、默认关闭的保护。旧 `getRealRowCount`、raw/exec、全局默认、MySQL 旧请求和 13 列结果保持不变。

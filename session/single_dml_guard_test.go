@@ -13,6 +13,10 @@ func singleDMLGuardOptions() *SourceOptions {
 	return &SourceOptions{SingleDML: true, Execute: true, WaitTimeout: 300}
 }
 
+func singleDMLGuardSession() *session {
+	return &session{dbType: DBTypeOceanBase, dbName: "shop", opt: singleDMLGuardOptions(), recordSets: NewRecordSets()}
+}
+
 func singleDMLGuardRecord(t *testing.T, sql string) *Record {
 	t.Helper()
 	node, err := parser.New().ParseOneStmt(sql, "", "")
@@ -88,6 +92,7 @@ func TestSingleDMLOptions_DisabledModeKeepsLegacySettings(t *testing.T) {
 }
 
 func TestSingleDMLStatementShapes(t *testing.T) {
+	s := singleDMLGuardSession()
 	cases := []struct {
 		name  string
 		sql   string
@@ -126,7 +131,7 @@ func TestSingleDMLStatementShapes(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			record := singleDMLGuardRecord(t, tc.sql)
-			err := validateSingleDMLStatement(record.Type)
+			err := s.validateSingleDMLStatement(record.Type)
 			if (err == nil) != tc.valid {
 				t.Fatalf("valid=%v, got error %v for %q", tc.valid, err, tc.sql)
 			}
@@ -135,12 +140,14 @@ func TestSingleDMLStatementShapes(t *testing.T) {
 }
 
 func TestSingleDMLStatement_NilRejected(t *testing.T) {
-	if err := validateSingleDMLStatement(nil); err == nil {
+	s := singleDMLGuardSession()
+	if err := s.validateSingleDMLStatement(nil); err == nil {
 		t.Fatal("nil AST must be rejected")
 	}
 }
 
 func TestSingleDMLRecords_OneMutation(t *testing.T) {
+	s := singleDMLGuardSession()
 	for _, sql := range []string{
 		"UPDATE t SET v = v + 1 WHERE id = 1",
 		"DELETE FROM t WHERE id = 1",
@@ -153,7 +160,7 @@ func TestSingleDMLRecords_OneMutation(t *testing.T) {
 				if withUse {
 					records = append([]*Record{singleDMLGuardRecord(t, "USE shop")}, records...)
 				}
-				got, err := validateSingleDMLRecords(records)
+				got, err := s.validateSingleDMLRecords(records)
 				if err != nil || got != mutation {
 					t.Fatalf("withUse=%v: expected exact mutation record, got %p, error %v", withUse, got, err)
 				}
@@ -166,6 +173,7 @@ func TestSingleDMLRecords_OneMutation(t *testing.T) {
 }
 
 func TestSingleDMLRecords_CountProbeBeforeMetadata(t *testing.T) {
+	s := singleDMLGuardSession()
 	cases := []struct {
 		name string
 		sqls []string
@@ -185,7 +193,7 @@ func TestSingleDMLRecords_CountProbeBeforeMetadata(t *testing.T) {
 				r.ErrorMessage = "table metadata unavailable"
 				records = append(records, r)
 			}
-			_, err := validateSingleDMLRecords(records)
+			_, err := s.validateSingleDMLRecords(records)
 			if err == nil || !strings.Contains(err.Error(), "single_dml_requires_one_mutation") {
 				t.Fatalf("missing stable count-probe rejection before metadata checks: %v", err)
 			}
@@ -199,6 +207,7 @@ func TestSingleDMLRecords_CountProbeBeforeMetadata(t *testing.T) {
 }
 
 func TestSingleDMLRecords_RejectsExtraStatements(t *testing.T) {
+	s := singleDMLGuardSession()
 	cases := []struct {
 		name string
 		sqls []string
@@ -214,7 +223,7 @@ func TestSingleDMLRecords_RejectsExtraStatements(t *testing.T) {
 			for _, sql := range tc.sqls {
 				records = append(records, singleDMLGuardRecord(t, sql))
 			}
-			if _, err := validateSingleDMLRecords(records); err == nil {
+			if _, err := s.validateSingleDMLRecords(records); err == nil {
 				t.Fatal("extra or misplaced statement must be rejected")
 			}
 		})
@@ -222,15 +231,17 @@ func TestSingleDMLRecords_RejectsExtraStatements(t *testing.T) {
 }
 
 func TestSingleDMLRecords_RejectsMalformedRecord(t *testing.T) {
+	s := singleDMLGuardSession()
 	mutation := singleDMLGuardRecord(t, "UPDATE t SET v = 1 WHERE id = 1")
 	for _, bad := range []*Record{nil, {Sql: "unparsed SQL", Stage: StageCheck}} {
-		if _, err := validateSingleDMLRecords([]*Record{bad, mutation}); err == nil {
+		if _, err := s.validateSingleDMLRecords([]*Record{bad, mutation}); err == nil {
 			t.Fatal("nil record or missing AST must fail closed")
 		}
 	}
 }
 
 func TestSingleDMLRecords_UpdatePrimaryKeyGuard(t *testing.T) {
+	s := singleDMLGuardSession()
 	cases := []struct {
 		name   string
 		sql    string
@@ -250,7 +261,7 @@ func TestSingleDMLRecords_UpdatePrimaryKeyGuard(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			mutation := singleDMLGuardRecord(t, tc.sql)
 			mutation.TableInfo.Fields = tc.fields
-			_, err := validateSingleDMLRecords([]*Record{mutation})
+			_, err := s.validateSingleDMLRecords([]*Record{mutation})
 			if (err == nil) != tc.valid {
 				t.Fatalf("valid=%v, got error %v", tc.valid, err)
 			}
@@ -259,18 +270,19 @@ func TestSingleDMLRecords_UpdatePrimaryKeyGuard(t *testing.T) {
 	t.Run("missing_table", func(t *testing.T) {
 		mutation := singleDMLGuardRecord(t, "UPDATE t SET v = 1 WHERE id = 1")
 		mutation.TableInfo = nil
-		if _, err := validateSingleDMLRecords([]*Record{mutation}); err == nil {
+		if _, err := s.validateSingleDMLRecords([]*Record{mutation}); err == nil {
 			t.Fatal("UPDATE needs metadata to rule out primary-key assignments")
 		}
 	})
 }
 
 func TestSingleDMLRecords_RowEstimateBoundaries(t *testing.T) {
+	s := singleDMLGuardSession()
 	for _, estimate := range []int64{-1, 79999, 80000, 80001} {
 		t.Run(fmt.Sprint(estimate), func(t *testing.T) {
 			mutation := singleDMLGuardRecord(t, "UPDATE t SET v = 1 WHERE id = 1")
 			mutation.AffectedRows = estimate
-			_, err := validateSingleDMLRecords([]*Record{mutation})
+			_, err := s.validateSingleDMLRecords([]*Record{mutation})
 			valid := estimate >= 0 && estimate <= 80000
 			if (err == nil) != valid {
 				t.Fatalf("estimate=%d valid=%v error=%v", estimate, valid, err)
@@ -283,11 +295,12 @@ func TestSingleDMLRecords_RowEstimateBoundaries(t *testing.T) {
 }
 
 func TestSingleDMLRecords_PreservesAuditFailure(t *testing.T) {
+	s := singleDMLGuardSession()
 	use := singleDMLGuardRecord(t, "USE shop")
 	mutation := singleDMLGuardRecord(t, "UPDATE t SET v = 1 WHERE id = 1")
 	use.ErrLevel, use.ErrorMessage = 2, "database preparation failed"
 	mutation.ErrLevel, mutation.ErrorMessage, mutation.AffectedRows = 2, "audit rejected", 123456
-	got, err := validateSingleDMLRecords([]*Record{use, mutation})
+	got, err := s.validateSingleDMLRecords([]*Record{use, mutation})
 	if err == nil && got != mutation {
 		t.Fatal("successful validation must return the original mutation record")
 	}

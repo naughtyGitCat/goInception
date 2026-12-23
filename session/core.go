@@ -473,7 +473,7 @@ func (s *session) audit(ctx context.Context, sql string) (err error) {
 			s.proveOBCountCapability()
 			return nil
 		}
-		if _, err := validateSingleDMLRecords(s.recordSets.All()); err != nil {
+		if _, err := s.validateSingleDMLRecords(s.recordSets.All()); err != nil {
 			s.rejectSingleDML(err)
 		}
 	}
