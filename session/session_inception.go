@@ -1769,14 +1769,20 @@ func (s *session) executeRemoteStatement(record *Record, isTran bool) {
 	record.ExecTime = fmt.Sprintf("%.3f", time.Since(start).Seconds())
 	record.ExecTimestamp = time.Now().Unix()
 
+	singleDML := !isTran && s.singleDMLContext != nil
 	if err != nil {
 		log.Errorf("con:%d %v", s.sessionVars.ConnectionID, err)
-		if myErr, ok := err.(*mysqlDriver.MySQLError); ok {
-			s.appendErrorMsg(myErr.Message)
+		if singleDML {
+			record.singleExecStatus = singleExecErrorStatus(s.singleDMLContext, err)
+			s.failSingleExecution(err)
 		} else {
-			s.appendErrorMsg(err.Error())
+			if myErr, ok := err.(*mysqlDriver.MySQLError); ok {
+				s.appendErrorMsg(myErr.Message)
+			} else {
+				s.appendErrorMsg(err.Error())
+			}
+			record.StageStatus = StatusExecFail
 		}
-		record.StageStatus = StatusExecFail
 
 		// 无法确认是否执行成功,需要通过备份来确认
 		if err == mysqlDriver.ErrInvalidConn {
@@ -1805,6 +1811,10 @@ func (s *session) executeRemoteStatement(record *Record, isTran bool) {
 
 	affectedRows, err := res.RowsAffected()
 	if err != nil {
+		if singleDML {
+			s.failSingleExecution(err)
+			return
+		}
 		s.appendErrorMsg(err.Error())
 	}
 	record.AffectedRows = affectedRows

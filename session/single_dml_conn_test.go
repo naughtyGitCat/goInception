@@ -30,6 +30,7 @@ type singleDMLTestDriver struct {
 	calls          []singleDMLTestCall
 	mutations      int
 	mutationError  error
+	rowsError      error
 	setupError     error
 	routeError     error
 	readOnly       bool
@@ -82,6 +83,9 @@ func (c *singleDMLTestConn) ExecContext(ctx context.Context, query string, _ []d
 		c.state.mutations++
 		if c.state.mutationError != nil {
 			return nil, c.state.mutationError
+		}
+		if c.state.rowsError != nil {
+			return singleRowsError{err: c.state.rowsError}, nil
 		}
 		return driver.RowsAffected(1), nil
 	}

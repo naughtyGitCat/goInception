@@ -91,6 +91,8 @@ type Record struct {
 
 	ExecComplete bool
 
+	singleExecStatus string
+
 	// 是否开启OSC
 	useOsc bool
 
@@ -166,6 +168,13 @@ func (r *Record) cut() {
 	r.MultiTables = nil
 }
 
+func (r *Record) stageStatusText() string {
+	if r.StageStatus == StatusExecFail && r.singleExecStatus != "" {
+		return r.singleExecStatus
+	}
+	return StatusList[r.StageStatus]
+}
+
 func (r *Record) List() []interface{} {
 
 	columns := make([]interface{}, 12)
@@ -174,7 +183,7 @@ func (r *Record) List() []interface{} {
 
 	columns[1] = StageList[r.Stage]
 	columns[2] = int64(r.ErrLevel)
-	columns[3] = StatusList[r.StageStatus]
+	columns[3] = r.stageStatusText()
 
 	columns[4] = r.ErrorMessage
 
@@ -365,7 +374,7 @@ func (s *MyRecordSets) setFields(r *Record) {
 
 	row[1].SetString(StageList[r.Stage])
 	row[2].SetInt64(int64(r.ErrLevel))
-	row[3].SetString(StatusList[r.StageStatus])
+	row[3].SetString(r.stageStatusText())
 
 	if r.ErrorMessage != "" {
 		row[4].SetString(r.ErrorMessage)

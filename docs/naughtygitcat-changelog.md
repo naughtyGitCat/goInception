@@ -9,6 +9,11 @@
 
 ---
 
+## 2026-12-23 — v1.3.15-ob-single-outcomes.1
+
+- OceanBase `SINGLE_DML`、`SINGLE_DDL` 保持 13 列回执。目标语句执行直接返回有效的 MySQL 错误时，`stage_status` 可携带错误号和 SQLSTATE，例如 `Execute failed [mysql:1062:23000]`。超时等错误不能仅凭标记判定未生效，见[结果说明](./result.md)。
+- 单步执行失败不再返回审核阶段的预估行数；读取影响行数失败也不再报告执行成功。失败行的 `0` 是占位值，不代表可以重试。
+
 ## 2026-12-23 — v1.3.14-ob-insert-select.1
 
 - OceanBase 普通 CHECK 对单表 UPDATE 和显式列 INSERT SELECT 提前拒绝向非空普通列写入显式 NULL。省略列名时沿用既有审核规则，不按隐式列位置推断。

@@ -247,6 +247,7 @@ type singleDDLDriver struct {
 	calls                            []singleDMLTestCall
 	deadlines                        []time.Time
 	setupError, queryError, ddlError error
+	rowsError                        error
 	mismatch                         string
 	waitSeconds                      int64
 	cancelAt                         string
@@ -308,6 +309,12 @@ func (c *singleDDLConn) ExecContext(ctx context.Context, text string, _ []driver
 		if c.d.blockAt == "ddl" {
 			<-ctx.Done()
 			return nil, ctx.Err()
+		}
+		if c.d.cancelAt == "ddl" {
+			c.d.cancel()
+		}
+		if c.d.rowsError != nil {
+			return singleRowsError{err: c.d.rowsError}, nil
 		}
 		return driver.RowsAffected(0), c.d.ddlError
 	}

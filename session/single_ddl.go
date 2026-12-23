@@ -1,7 +1,6 @@
 package session
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"math"
@@ -9,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	mysqlDriver "github.com/go-sql-driver/mysql"
 	"github.com/hanchuanchuan/goInception/ast"
 )
 
@@ -352,19 +350,14 @@ func (s *session) executeSingleDDL(ctx context.Context) {
 	// none of their retry, backup, OSC, or generic replay branches are allowed.
 	result, err := s.singleDDLConn.ExecContext(ctx, ddl.Sql)
 	ddl.ExecTime, ddl.ExecTimestamp = fmt.Sprintf("%.3f", time.Since(start).Seconds()), time.Now().Unix()
-	if err == nil {
-		ddl.AffectedRows, err = result.RowsAffected()
-	}
 	if err != nil {
-		if ddl.Buf == nil {
-			ddl.Buf = new(bytes.Buffer)
-		}
-		if myErr, ok := err.(*mysqlDriver.MySQLError); ok {
-			s.appendErrorMsg(myErr.Message)
-		} else {
-			s.appendErrorMsg(err.Error())
-		}
-		ddl.StageStatus = StatusExecFail
+		ddl.singleExecStatus = singleExecErrorStatus(ctx, err)
+		s.failSingleExecution(err)
+		return
+	}
+	ddl.AffectedRows, err = result.RowsAffected()
+	if err != nil {
+		s.failSingleExecution(err)
 		return
 	}
 	ddl.StageStatus, ddl.ExecComplete = StatusExecOK, true
