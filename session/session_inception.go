@@ -1769,7 +1769,7 @@ func (s *session) executeRemoteStatement(record *Record, isTran bool) {
 	record.ExecTime = fmt.Sprintf("%.3f", time.Since(start).Seconds())
 	record.ExecTimestamp = time.Now().Unix()
 
-	singleDML := !isTran && s.singleDMLContext != nil
+	singleDML := s.singleDMLContext != nil
 	if err != nil {
 		log.Errorf("con:%d %v", s.sessionVars.ConnectionID, err)
 		if singleDML {

@@ -169,7 +169,7 @@ func (r *Record) cut() {
 }
 
 func (r *Record) stageStatusText() string {
-	if r.StageStatus == StatusExecFail && r.singleExecStatus != "" {
+	if r.singleExecStatus != "" {
 		return r.singleExecStatus
 	}
 	return StatusList[r.StageStatus]
